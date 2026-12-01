@@ -69,4 +69,12 @@ class OrderTest extends TestCase
         $this->assertEquals('ASC', $parsed['order']);
     }
 
+    public function testParseFunctionWithCommas()
+    {
+        $this->assertSame(['by' => 'COALESCE(a, b)', 'order' => 'ASC'], Order::parse('COALESCE(a, b)'));
+        $this->assertSame(['by' => 'COALESCE(a, b)', 'order' => 'DESC'], Order::parse('COALESCE(a, b) DESC'));
+        $this->assertSame(['by' => 'COALESCE(a, b)', 'order' => 'DESC'], Order::parse('-COALESCE(a, b)'));
+        $this->assertSame(['by' => ['COALESCE(a, b)', 'id'], 'order' => 'DESC'], Order::parse('COALESCE(a, b), id DESC'));
+    }
+
 }

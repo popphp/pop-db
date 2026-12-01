@@ -119,6 +119,32 @@ class Encoded extends \Pop\Db\Record
     }
 
     /**
+     * Save or update the record
+     *
+     * Column values passed in are encoded first, as they go straight to the table gateway
+     *
+     * @param  ?array $columns
+     * @param  bool   $commit
+     * @throws \Exception
+     * @return void
+     */
+    public function save(?array $columns = null, bool $commit = true): void
+    {
+        if ($columns !== null) {
+            try {
+                $columns = (isset($columns[0])) ? array_map([$this, 'encode'], $columns) : $this->encode($columns);
+            } catch (\Exception $e) {
+                if (($this->isTransaction()) && ($commit)) {
+                    $this->rollbackTransaction();
+                }
+                throw $e;
+            }
+        }
+
+        parent::save($columns, $commit);
+    }
+
+    /**
      * Get column values as array
      *
      * @throws Exception
@@ -179,7 +205,7 @@ class Encoded extends \Pop\Db\Record
         } else if (in_array($key, $this->hashFields)) {
             $hasher = Hasher::create($this->hashAlgorithm, $this->hashOptions);
             $info   = $hasher->getInfo($value);
-            if (((int)$info['algo'] == 0) || (strtolower($info['algoName']) == 'unknown')) {
+            if (strtolower($info['algoName']) == 'unknown') {
                 $value = $hasher->make($value);
             }
         } else if (in_array($key, $this->encryptedFields)) {
@@ -334,11 +360,17 @@ class Encoded extends \Pop\Db\Record
     /**
      * Determine if column is an encoded column
      *
+     * The shape of the encrypted JSON keys is checked here, as a malformed map (e.g. a list of
+     * fields) can leave a field meant to be encrypted looking like it is not encoded at all.
+     *
      * @param  string $key
+     * @throws Exception
      * @return bool
      */
     public function isEncodedColumn(string $key): bool
     {
+        $this->checkEncryptedJsonKeys();
+
         return (in_array($key, $this->jsonFields) || in_array($key, $this->phpFields) ||
             in_array($key, $this->base64Fields) || in_array($key, $this->hashFields) || in_array($key, $this->encryptedFields) ||
             array_key_exists($key, $this->encryptedJsonKeys));
@@ -432,6 +464,23 @@ class Encoded extends \Pop\Db\Record
     }
 
     /**
+     * Check that the encrypted JSON keys are a map of fields to lists of keys
+     *
+     * @throws Exception
+     * @return void
+     */
+    protected function checkEncryptedJsonKeys(): void
+    {
+        foreach ($this->encryptedJsonKeys as $names) {
+            if (!is_array($names) || !array_is_list($names) || ($names !== array_filter($names, 'is_string'))) {
+                throw new Exception(
+                    'Error: The encrypted JSON keys must be an array of JSON fields and a list of the keys inside each.'
+                );
+            }
+        }
+    }
+
+    /**
      * Check that a field with encrypted JSON keys is also a JSON-encoded field
      *
      * @param  string $key
@@ -440,6 +489,8 @@ class Encoded extends \Pop\Db\Record
      */
     protected function checkEncryptedJsonField(string $key): void
     {
+        $this->checkEncryptedJsonKeys();
+
         if (array_key_exists($key, $this->encryptedJsonKeys) && !in_array($key, $this->jsonFields)) {
             throw new Exception("Error: The encrypted JSON field '" . $key . "' is not a JSON-encoded field.");
         }

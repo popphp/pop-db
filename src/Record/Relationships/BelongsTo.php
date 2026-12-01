@@ -153,7 +153,7 @@ class BelongsTo extends AbstractRelationship
             if (isset($this->options['order'])) {
                 if (!is_array($this->options['order'])) {
                     $orders = (str_contains($this->options['order'], ',')) ?
-                        explode(',', $this->options['order']) : [$this->options['order']];
+                        Parser\Keyword::splitColumns($this->options['order']) : [$this->options['order']];
                 } else {
                     $orders = $this->options['order'];
                 }

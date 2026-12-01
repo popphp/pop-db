@@ -1135,4 +1135,118 @@ class SelectTest extends TestCase
         @unlink(__DIR__ . '/../tmp/having_spaces.sqlite');
     }
 
+    public function testConditionalFunctionsInSelect()
+    {
+        foreach (['COALESCE', 'IFNULL', 'NULLIF', 'coalesce'] as $function) {
+            $sql = $this->db->createSql();
+            $sql->select(['tenant_id' => $function . '(organizations.tenant_id, users.tenant_id)'])->from('users');
+            $this->assertEquals(
+                'SELECT ' . $function . '(organizations.tenant_id, users.tenant_id) AS `tenant_id` FROM `users`',
+                (string)$sql
+            );
+        }
+        $this->db->disconnect();
+    }
+
+    public function testConditionalFunctionsInPredicates()
+    {
+        $sql = $this->db->createSql();
+        $sql->select()->from('users')->where('COALESCE(tenant_id, org_id) = 5');
+        $this->assertEquals('SELECT * FROM `users` WHERE (COALESCE(tenant_id, org_id) = 5)', (string)$sql);
+
+        $sql = $this->db->createSql();
+        $sql->select()->from('users')->where('COALESCE(tenant_id, org_id) IS NULL');
+        $this->assertEquals('SELECT * FROM `users` WHERE (COALESCE(tenant_id, org_id) IS NULL)', (string)$sql);
+
+        $sql = $this->db->createSql();
+        $sql->select()->from('users')->where->equalTo('NULLIF(tenant_id, org_id)', 5);
+        $this->assertEquals('SELECT * FROM `users` WHERE (NULLIF(tenant_id, org_id) = 5)', (string)$sql);
+
+        $sql = $this->db->createSql();
+        $sql->select()->from('users')->having('IFNULL(tenant_id, org_id) > 5');
+        $this->assertEquals('SELECT * FROM `users` HAVING (IFNULL(tenant_id, org_id) > 5)', (string)$sql);
+        $this->db->disconnect();
+    }
+
+    public function testConditionalFunctionsInJoin()
+    {
+        $sql = $this->db->createSql();
+        $sql->select()->from('users')->leftJoin('orgs', ['orgs.id' => 'COALESCE(users.org_id, users.parent_id)']);
+        $this->assertEquals(
+            'SELECT * FROM `users` LEFT JOIN `orgs` ON ((`orgs`.`id` = COALESCE(users.org_id, users.parent_id)))',
+            (string)$sql
+        );
+        $this->db->disconnect();
+    }
+
+    public function testConditionalFunctionsInOrderByAndGroupByArrays()
+    {
+        $sql = $this->db->createSql();
+        $sql->select()->from('users')->groupBy(['COALESCE(a, b)', 'id'])->orderBy(['COALESCE(a, b)', 'id'], 'DESC');
+        $this->assertEquals(
+            'SELECT * FROM `users` GROUP BY COALESCE(a, b), `id` ORDER BY COALESCE(a, b), `id` DESC',
+            (string)$sql
+        );
+        $this->db->disconnect();
+    }
+
+    public function testUnsupportedFunctionIsStillQuoted()
+    {
+        $sql = $this->db->createSql();
+        $sql->select(['t' => 'SLEEP(5)'])->from('users');
+        $this->assertEquals('SELECT `SLEEP(5)` AS `t` FROM `users`', (string)$sql);
+        $this->db->disconnect();
+    }
+
+    public function testConditionalFunctionsReturnTheRightRows()
+    {
+        $this->db->query('DROP TABLE IF EXISTS `coalesce_items`');
+        $this->db->query('CREATE TABLE `coalesce_items` (`id` INT, `a` INT NULL, `b` INT NULL)');
+        $this->db->query('INSERT INTO `coalesce_items` VALUES (1, NULL, 30), (2, 10, 99), (3, 20, 20)');
+
+        $sql = $this->db->createSql();
+        $sql->select([
+            'id', 'c' => 'COALESCE(a, b)', 'i' => 'IFNULL(a, b)', 'n' => 'NULLIF(a, b)'
+        ])->from('coalesce_items')->where('COALESCE(a, b) >= 20')->orderBy('COALESCE(a, b)', 'DESC');
+        $this->db->query($sql);
+        $rows = $this->db->fetchAll();
+
+        $this->assertEquals([1, 3], array_column($rows, 'id'));
+        $this->assertEquals([30, 20], array_column($rows, 'c'));
+        $this->assertEquals([30, 20], array_column($rows, 'i'));
+        $this->assertNull($rows[0]['n']);
+        $this->assertNull($rows[1]['n']);
+
+        $this->db->query('DROP TABLE IF EXISTS `coalesce_items`');
+        $this->db->disconnect();
+    }
+
+    public function testOrderByAndGroupByStringsSplitOutsideParentheses()
+    {
+        // [string given, expected rendering]
+        $cases = [
+            ['GREATEST(a, b)',               'GREATEST(a, b)'],
+            ['GREATEST(u.a, u.b), u.id',     'GREATEST(u.a, u.b), `u`.`id`'],
+            ['id, GREATEST(a, b), username', '`id`, GREATEST(a, b), `username`'],
+            ['ROUND(a, 2), GREATEST(a, b)',  'ROUND(a, 2), GREATEST(a, b)'],
+            ['id, username',                 '`id`, `username`'],
+            ['id,username',                  '`id`, `username`'],
+            // Nested parentheses stay whole (and are quoted, as they are in the array form)
+            ['ABS(GREATEST(a, b)), id',      '`ABS(GREATEST(a, b))`, `id`'],
+            ['GREATEST(a, ABS(b)), id',      '`GREATEST(a, ABS(b))`, `id`'],
+            // Unbalanced parentheses split as they always have
+            ['(a, b',                        '`(a`, `b`'],
+            ['a), b',                        '`a)`, `b`'],
+        ];
+
+        foreach ($cases as [$by, $expected]) {
+            $sql = $this->db->createSql();
+            $sql->select()->from('users')->groupBy($by)->orderBy($by);
+            $this->assertEquals(
+                'SELECT * FROM `users` GROUP BY ' . $expected . ' ORDER BY ' . $expected . ' ASC', (string)$sql, $by
+            );
+        }
+        $this->db->disconnect();
+    }
+
 }

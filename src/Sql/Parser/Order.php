@@ -60,7 +60,8 @@ class Order
         }
 
         if (str_contains($by, ',')) {
-            $by = array_map('trim', explode(',', $by));
+            $columns = Keyword::splitColumns($by);
+            $by      = (count($columns) > 1) ? $columns : $columns[0];
         }
 
         return ['by' => $by, 'order' => $order];

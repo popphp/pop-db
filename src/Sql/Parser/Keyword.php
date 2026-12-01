@@ -132,6 +132,52 @@ class Keyword
     }
 
     /**
+     * Split a comma-separated list of columns, trimming each one
+     *
+     * A comma inside parentheses or a quoted span is part of a column rather than between two,
+     * so 'COALESCE(a, b), id' is two columns. If the parentheses or quotes are not balanced,
+     * every comma splits.
+     *
+     * @param  string $columns
+     * @return array
+     */
+    public static function splitColumns(string $columns): array
+    {
+        $split   = [];
+        $start   = 0;
+        $depth   = 0;
+        $length  = strlen($columns);
+        $inQuote = null;
+
+        for ($i = 0; $i < $length; $i++) {
+            $char = $columns[$i];
+
+            if ($inQuote !== null) {
+                if ($char === $inQuote) {
+                    $inQuote = null;
+                }
+            } else if (($char === "'") || ($char === '"') || ($char === '`')) {
+                $inQuote = $char;
+            } else if ($char === '(') {
+                $depth++;
+            } else if (($char === ')') && ($depth > 0)) {
+                $depth--;
+            } else if (($char === ',') && ($depth === 0)) {
+                $split[] = substr($columns, $start, $i - $start);
+                $start   = $i + 1;
+            }
+        }
+
+        if (($depth > 0) || ($inQuote !== null)) {
+            $split = explode(',', $columns);
+        } else {
+            $split[] = substr($columns, $start);
+        }
+
+        return array_map('trim', $split);
+    }
+
+    /**
      * Determine if one of the given keywords matches exactly (case-sensitive) at the
      * given position, bounded by non-alphanumeric/non-underscore characters on both sides.
      *

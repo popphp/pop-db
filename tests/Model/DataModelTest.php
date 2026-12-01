@@ -407,6 +407,26 @@ class DataModelTest extends TestCase
         $this->assertEquals('id ASC, username ASC', $userModel->getOrderBy('id,username'));
     }
 
+    public function testOrderByFunctionWithCommas()
+    {
+        $userModel = new User();
+        $this->assertEquals('COALESCE(username, email) DESC, id ASC', $userModel->getOrderBy('-COALESCE(username, email),id'));
+        $this->assertEquals(
+            [['by' => 'COALESCE(username, email)', 'order' => 'ASC']],
+            $userModel->getOrderBy('COALESCE(username, email)', true)
+        );
+    }
+
+    public function testSelectStringFunctionWithCommas()
+    {
+        $userModel = new User();
+        $userModel->select('id, COALESCE(username, email)');
+        $this->assertEquals(['id', 'COALESCE(username, email)'], $userModel->describe());
+
+        $userModel->select('COALESCE(username, email)');
+        $this->assertEquals(['COALESCE(username, email)'], $userModel->describe());
+    }
+
     /**
      * PARSEFILTER-HANDOFF.md §3.2 - two filter expressions on the same column must both
      * survive as a bounded range (via parseFilter()'s repeated-column 'AND' grouping) rather

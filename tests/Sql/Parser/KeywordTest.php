@@ -83,4 +83,39 @@ class KeywordTest extends TestCase
         );
     }
 
+    public function testSplitColumns()
+    {
+        $cases = [
+            ['id',                              ['id']],
+            ['id,username',                     ['id', 'username']],
+            [' id , username ',                 ['id', 'username']],
+            ['id,,username',                    ['id', '', 'username']],
+            ['COALESCE(a, b), id DESC',         ['COALESCE(a, b)', 'id DESC']],
+            ['-COALESCE(a, b),id',              ['-COALESCE(a, b)', 'id']],
+            ['COALESCE(MAX(a, b), c), id',      ['COALESCE(MAX(a, b), c)', 'id']],
+            ['COALESCE(a, MAX(b, c)), id',      ['COALESCE(a, MAX(b, c))', 'id']],
+            // Commas and parentheses inside quotes don't count
+            ["REPLACE(name, '(', ''), id",      ["REPLACE(name, '(', '')", 'id']],
+            ["CONCAT(a, ', ', b), id",          ["CONCAT(a, ', ', b)", 'id']],
+            ['`a,b`, id',                       ['`a,b`', 'id']],
+            // Unbalanced parentheses or quotes split on every comma
+            ['(a, b',                           ['(a', 'b']],
+            ['a), b',                           ['a)', 'b']],
+            ["it's, id",                        ["it's", 'id']],
+        ];
+
+        foreach ($cases as [$columns, $expected]) {
+            $this->assertSame($expected, Keyword::splitColumns($columns), $columns);
+        }
+    }
+
+    public function testSplitColumnsWithManyParentheses()
+    {
+        $open = str_repeat('(', 100000);
+        $this->assertSame([$open, 'id'], Keyword::splitColumns($open . ', id'));
+
+        $nested = $open . 'a, b' . str_repeat(')', 100000);
+        $this->assertSame([$nested, 'id'], Keyword::splitColumns($nested . ', id'));
+    }
+
 }

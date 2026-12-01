@@ -369,7 +369,7 @@ class Select extends AbstractPredicateClause
         } else if (is_array($by)) {
             $this->groupBy = implode(', ', array_map([$this, 'quoteByColumn'], $by));
         } else if (str_contains($by, ',')) {
-            $this->groupBy = implode(', ', array_map([$this, 'quoteId'], array_map('trim', explode(',' , $by))));
+            $this->groupBy = implode(', ', array_map([$this, 'quoteId'], Parser\Keyword::splitColumns($by)));
         } else {
             $this->groupBy = $this->quoteId(trim($by));
         }
@@ -394,7 +394,7 @@ class Select extends AbstractPredicateClause
         } else if (is_array($by)) {
             $byColumns = implode(', ', array_map([$this, 'quoteByColumn'], $by));
         } else if (str_contains($by, ',')) {
-            $byColumns = implode(', ', array_map([$this, 'quoteId'], array_map('trim', explode(',' , $by))));
+            $byColumns = implode(', ', array_map([$this, 'quoteId'], Parser\Keyword::splitColumns($by)));
         } else {
             $byColumns = $this->quoteId(trim($by));
         }

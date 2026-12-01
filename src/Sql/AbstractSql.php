@@ -126,6 +126,14 @@ abstract class AbstractSql
     ];
 
     /**
+     * Supported standard SQL conditional functions
+     * @var array
+     */
+    protected static array $conditionalFunctions = [
+        'COALESCE', 'IFNULL', 'NULLIF'
+    ];
+
+    /**
      * Constructor
      *
      * Instantiate the SQL object
@@ -567,7 +575,8 @@ abstract class AbstractSql
         return (in_array($value, static::$aggregateFunctions) ||
             in_array($value, static::$mathFunctions) ||
             in_array($value, static::$stringFunctions) ||
-            in_array($value, static::$dateTimeFunctions));
+            in_array($value, static::$dateTimeFunctions) ||
+            in_array($value, static::$conditionalFunctions));
     }
 
     /**

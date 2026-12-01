@@ -664,4 +664,102 @@ class DataTest extends TestCase
         $this->assertSame($values, $loaded);
     }
 
+    /**
+     * Render the data with both serialize() and streamToFile(), which have to match
+     */
+    protected function renderBothWays(array $rows, int $divide, mixed $omit = null): string
+    {
+        $file = __DIR__ . '/../tmp/data-both.sql';
+        @unlink($file);
+
+        $sql = (new Data($this->db, 'users', $divide))->serialize($rows, $omit, false, true);
+        (new Data($this->db, 'users', $divide))->streamToFile($rows, $file, $omit, false, null, null, true);
+        $streamed = file_get_contents($file);
+        unlink($file);
+
+        $this->assertSame($sql, $streamed);
+
+        return $sql;
+    }
+
+    public function testRowsWithKeysInADifferentOrder()
+    {
+        $ordered = [['a' => 'a1', 'b' => 'b1', 'c' => null], ['a' => 'a2', 'b' => 'b2', 'c' => 'c2'], ['a' => 'a3', 'b' => null, 'c' => 'c3']];
+        $mixed   = [['a' => 'a1', 'b' => 'b1', 'c' => null], ['c' => 'c2', 'a' => 'a2', 'b' => 'b2'], ['b' => null, 'c' => 'c3', 'a' => 'a3']];
+
+        foreach ([0, 1, 2] as $divide) {
+            $this->assertStringContainsString("('a2', 'b2', 'c2')", $this->renderBothWays($mixed, $divide));
+            $this->assertSame($this->renderBothWays($ordered, $divide), $this->renderBothWays($mixed, $divide));
+            $this->assertSame($this->renderBothWays($ordered, $divide, 'a'), $this->renderBothWays($mixed, $divide, 'a'));
+        }
+        $this->db->disconnect();
+    }
+
+    public function testOmitColumnWithNullValue()
+    {
+        $rows     = [['id' => null, 'a' => 'a1', 'b' => null], ['id' => 2, 'a' => 'a2', 'b' => 'b2']];
+        $expected = 'INSERT INTO `users` (`a`, `b`) VALUES' . PHP_EOL . "('a1', NULL)," . PHP_EOL . "('a2', 'b2');" . PHP_EOL;
+        $this->assertSame($expected, $this->renderBothWays($rows, 0, 'id'));
+
+        $expected = 'INSERT INTO `users` (`a`) VALUES' . PHP_EOL . "('a1')," . PHP_EOL . "('a2');" . PHP_EOL;
+        $this->assertSame($expected, $this->renderBothWays($rows, 0, ['id', 'b', 'unknown']));
+
+        $data = new Data($this->db, 'users');
+        $data->onConflict(['a'], 'id')->setForceUpdate(true);
+        $this->assertSame(
+            "UPDATE `users` SET `a` = 'a1' WHERE `id` = 1;" . PHP_EOL,
+            $data->serialize([['id' => 1, 'a' => 'a1', 'b' => null]], 'b', false, true)
+        );
+        $this->db->disconnect();
+    }
+
+    public function testRowsThatOnlyDifferInOmittedColumns()
+    {
+        $expected = 'INSERT INTO `users` (`a`) VALUES' . PHP_EOL . "('a1')," . PHP_EOL . "('a2');" . PHP_EOL;
+        $this->assertSame($expected, $this->renderBothWays([['id' => 1, 'a' => 'a1'], ['a' => 'a2']], 0, 'id'));
+        $this->assertSame($expected, $this->renderBothWays([['a' => 'a1'], ['id' => null, 'a' => 'a2']], 0, 'id'));
+        $this->db->disconnect();
+    }
+
+    public function testRowsWithDifferentColumnsThrow()
+    {
+        $file = __DIR__ . '/../tmp/data-mismatch.sql';
+        @unlink($file);
+
+        foreach ([['a' => 'a2'], ['a' => 'a2', 'b' => 'b2', 'c' => 'c2'], ['a' => 'a2', 'c' => 'c2']] as $other) {
+            $rows    = [['a' => 'a1', 'b' => 'b1'], $other];
+            $data    = new Data($this->db, 'users');
+            $actions = [
+                fn() => $data->serialize($rows),
+                fn() => $data->streamToFile($rows, $file)
+            ];
+            foreach ($actions as $action) {
+                $message = null;
+                try {
+                    $action();
+                } catch (\Pop\Db\Sql\Exception $e) {
+                    $message = $e->getMessage();
+                }
+                $this->assertSame('Error: The columns of row 2 do not match the columns of the first row.', $message);
+            }
+
+            // Nothing is serialized or written, not even the rows before it
+            $this->assertFalse($data->isSerialized());
+            $this->assertFileDoesNotExist($file);
+        }
+        $this->db->disconnect();
+    }
+
+    public function testForceUpdateRowsCanHaveDifferentColumns()
+    {
+        $data = new Data($this->db, 'users');
+        $data->onConflict(['a'], 'id')->setForceUpdate(true);
+        $this->assertSame(
+            "UPDATE `users` SET `a` = 'a1', `b` = 'b1' WHERE `id` = 1;" . PHP_EOL .
+            "UPDATE `users` SET `b` = 'b2' WHERE `id` = 2;" . PHP_EOL,
+            $data->serialize([['id' => 1, 'a' => 'a1', 'b' => 'b1'], ['b' => 'b2', 'id' => 2]], null, false, true)
+        );
+        $this->db->disconnect();
+    }
+
 }

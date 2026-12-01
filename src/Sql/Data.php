@@ -203,10 +203,14 @@ class Data extends AbstractSql
      * a bool is written as 1/0. Unforced, values are read as query-builder input, so a value that
      * looks like a placeholder, an identifier or an all-digit string is written bare.
      *
+     * Apart from omitted columns, every INSERT row must have the same columns as the first row, in
+     * any order.
+     *
      * @param  array $data
      * @param  mixed $omit
      * @param  bool  $nullEmpty  Write any value that would render as '' as NULL
      * @param  bool  $forceQuote Read values as data rather than query-builder input
+     * @throws Exception
      * @return ?string
      */
     public function serialize(array $data, mixed $omit = null, bool $nullEmpty = false, bool $forceQuote = false): ?string
@@ -215,33 +219,24 @@ class Data extends AbstractSql
             $omit = (!is_array($omit)) ? [$omit] : $omit;
         }
 
-        $this->sql = '';
-        $table     = $this->quoteId($this->table);
-        $columns   = array_keys(reset($data));
+        $isUpdate = (($this->forceUpdate) && !empty($this->conflictKey));
+        $columns  = $this->getColumns($data, $omit);
 
-        if (!empty($omit)) {
-            foreach ($omit as $o) {
-                if (in_array($o, $columns)) {
-                    unset($columns[array_search($o, $columns)]);
-                }
-            }
+        if (!$isUpdate) {
+            $this->checkRows($data, $columns, $omit);
         }
 
+        $this->sql = '';
+        $table     = $this->quoteId($this->table);
+
         // Force UPDATE SQL
-        if (($this->forceUpdate) && !empty($this->conflictKey)) {
+        if ($isUpdate) {
             foreach ($data as $row) {
                 $primaryValue = $row[$this->conflictKey];
                 unset($row[$this->conflictKey]);
 
                 $update = "UPDATE " . $table . " SET ";
-                if (!empty($omit)) {
-                    foreach ($omit as $o) {
-                        if (isset($row[$o])) {
-                            unset($row[$o]);
-                        }
-                    }
-                }
-
+                $row    = $this->omitColumns($row, $omit);
                 $values = [];
                 foreach ($row as $key => $value) {
                     $values[] = $this->quoteId($key) . ' = ' . $this->formatValue($value, $nullEmpty, $forceQuote);
@@ -254,18 +249,12 @@ class Data extends AbstractSql
             }
         // Else, INSERT/UPSERT SQL
         } else {
-            $columns  = array_map([$this, 'quoteId'], $columns);
-            $insert   = "INSERT INTO " . $table . " (" . implode(', ', $columns) . ") VALUES" . PHP_EOL;
+            $quoted   = array_map([$this, 'quoteId'], $columns);
+            $insert   = "INSERT INTO " . $table . " (" . implode(', ', $quoted) . ") VALUES" . PHP_EOL;
             $onUpdate = $this->formatConflicts();
 
             foreach ($data as $i => $row) {
-                if (!empty($omit)) {
-                    foreach ($omit as $o) {
-                        if (isset($row[$o])) {
-                            unset($row[$o]);
-                        }
-                    }
-                }
+                $row   = array_replace(array_flip($columns), $this->omitColumns($row, $omit));
                 $value = "(" . implode(', ', array_map(function($value) use ($nullEmpty, $forceQuote) {
                         return $this->formatValue($value, $nullEmpty, $forceQuote);
                     }, $row)) . ")";
@@ -322,6 +311,7 @@ class Data extends AbstractSql
      * @param  ?string $header
      * @param  ?string $footer
      * @param  bool    $forceQuote Read values as data rather than query-builder input
+     * @throws Exception
      * @return void
      */
     public function streamToFile(
@@ -329,6 +319,13 @@ class Data extends AbstractSql
         bool $forceQuote = false
     ): void
     {
+        if ($omit !== null) {
+            $omit = (!is_array($omit)) ? [$omit] : $omit;
+        }
+
+        $columns = $this->getColumns($data, $omit);
+        $this->checkRows($data, $columns, $omit);
+
         if (!file_exists($to)) {
             touch($to);
         }
@@ -339,33 +336,13 @@ class Data extends AbstractSql
             fwrite($handle, $header);
         }
 
-        if ($omit !== null) {
-            $omit = (!is_array($omit)) ? [$omit] : $omit;
-        }
-
         $table    = $this->quoteId($this->table);
-        $columns  = array_keys(reset($data));
-
-        if (!empty($omit)) {
-            foreach ($omit as $o) {
-                if (in_array($o, $columns)) {
-                    unset($columns[array_search($o, $columns)]);
-                }
-            }
-        }
-
-        $columns  = array_map([$this, 'quoteId'], $columns);
-        $insert   = "INSERT INTO " . $table . " (" . implode(', ', $columns) . ") VALUES" . PHP_EOL;
+        $quoted   = array_map([$this, 'quoteId'], $columns);
+        $insert   = "INSERT INTO " . $table . " (" . implode(', ', $quoted) . ") VALUES" . PHP_EOL;
         $onUpdate = $this->formatConflicts();
 
         foreach ($data as $i => $row) {
-            if (!empty($omit)) {
-                foreach ($omit as $o) {
-                    if (isset($row[$o])) {
-                        unset($row[$o]);
-                    }
-                }
-            }
+            $row   = array_replace(array_flip($columns), $this->omitColumns($row, $omit));
             $value = "(" . implode(', ', array_map(function($value) use ($nullEmpty, $forceQuote) {
                     return $this->formatValue($value, $nullEmpty, $forceQuote);
                 }, $row)) . ")";
@@ -409,6 +386,53 @@ class Data extends AbstractSql
     public function __toString(): string
     {
         return $this->sql;
+    }
+
+    /**
+     * Get the columns of the first row, without the omitted columns
+     *
+     * @param  array  $data
+     * @param  ?array $omit
+     * @return array
+     */
+    protected function getColumns(array $data, ?array $omit = null): array
+    {
+        return array_keys($this->omitColumns(reset($data), $omit));
+    }
+
+    /**
+     * Remove the omitted columns from a row
+     *
+     * @param  array  $row
+     * @param  ?array $omit
+     * @return array
+     */
+    protected function omitColumns(array $row, ?array $omit = null): array
+    {
+        return (!empty($omit)) ? array_diff_key($row, array_flip($omit)) : $row;
+    }
+
+    /**
+     * Check that every row has the given columns, in any order
+     *
+     * @param  array  $data
+     * @param  array  $columns
+     * @param  ?array $omit
+     * @throws Exception
+     * @return void
+     */
+    protected function checkRows(array $data, array $columns, ?array $omit = null): void
+    {
+        $columns = array_flip($columns);
+
+        foreach (array_values($data) as $i => $row) {
+            $row = $this->omitColumns($row, $omit);
+            if ((count($row) !== count($columns)) || !empty(array_diff_key($columns, $row))) {
+                throw new Exception(
+                    'Error: The columns of row ' . ($i + 1) . ' do not match the columns of the first row.'
+                );
+            }
+        }
     }
 
     /**

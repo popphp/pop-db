@@ -275,6 +275,27 @@ abstract class EagerRelationshipTestCase extends TestCase
         $this->assertEquals('user1 post A', $users[0]->posts[1]->title);
     }
 
+    public function testEagerOrderOptionWithFunctionWithCommas()
+    {
+        foreach (['COALESCE(id, 0) DESC', ['COALESCE(id, 0) DESC'], 'COALESCE(id, 0) DESC, id ASC'] as $order) {
+            $options = ['order' => $order];
+
+            // HasMany, with the parents ordered through the table gateway
+            $users = ErUser::with('posts', $options)->getAll($options);
+            $this->assertEquals(['user2', 'user1'], [$users[0]->username, $users[1]->username]);
+            $this->assertEquals('user2 post B', $users[0]->posts[0]->title);
+            $this->assertEquals('user2 post A', $users[0]->posts[1]->title);
+
+            // HasOne, HasOneOf and BelongsTo
+            $users = ErUser::with('info', $options)->getAll(['order' => 'id ASC']);
+            $this->assertEquals('notes for user1', $users[0]->info->notes);
+            $users = ErUser::with('role', $options)->getAll(['order' => 'id ASC']);
+            $this->assertEquals('admin', $users[0]->role->name);
+            $posts = ErPost::with('user', $options)->getAll(['order' => 'id ASC']);
+            $this->assertEquals('user1', $posts[0]->user->username);
+        }
+    }
+
     public function testEagerHasManyWithLimitOption()
     {
         // The limit applies to the one bulk query, not per parent record.

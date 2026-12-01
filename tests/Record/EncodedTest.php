@@ -6,6 +6,7 @@ use Pop\Db\Db;
 use Pop\Db\Test\TestAsset\UsersEncoded;
 use Pop\Db\Test\TestAsset\UsersEncoded2;
 use Pop\Db\Test\TestAsset\UsersEncodedWeakHash;
+use Pop\Db\Test\TestAsset\UsersEncodedArgon;
 use Pop\Db\Test\TestAsset\UsersEncodedJsonKeys;
 use Pop\Db\Test\TestAsset\UsersEncodedJsonKeysNotJson;
 use Pop\Crypt\Encryption\Encrypter;
@@ -363,6 +364,194 @@ class EncodedTest extends TestCase
         $this->expectException('Pop\Db\Record\Exception');
         $user = new UsersEncodedJsonKeysNotJson();
         $user->notes = ['secret' => 'x'];
+    }
+
+    public function testEncryptedJsonKeysBadShapeThrows()
+    {
+        $shapes = [
+            ['info' => 'secret'],             // a string instead of a list of keys
+            ['info' => null],
+            ['info'],                         // a list of fields with no keys
+            ['info' => ['secret' => true]],   // keys as a map instead of a list
+            ['info' => ['secret' => 'string']],
+            ['info' => [['secret']]],
+        ];
+
+        foreach ($shapes as $shape) {
+            $user = new UsersEncodedJsonKeys();
+            (new \ReflectionProperty($user, 'encryptedJsonKeys'))->setValue($user, $shape);
+
+            foreach (['encodeValue', 'decodeValue'] as $method) {
+                $message = null;
+                try {
+                    $user->{$method}('info', '{"secret":"s3cret"}');
+                } catch (\Pop\Db\Record\Exception $e) {
+                    $message = $e->getMessage();
+                }
+                $this->assertSame(
+                    'Error: The encrypted JSON keys must be an array of JSON fields and a list of the keys inside each.',
+                    $message, $method . ' ' . json_encode($shape)
+                );
+            }
+        }
+    }
+
+    public function testEncryptedJsonKeysEmptyListIsAllowed()
+    {
+        $user = new UsersEncodedJsonKeys();
+        (new \ReflectionProperty($user, 'encryptedJsonKeys'))->setValue($user, ['info' => []]);
+        $user->info = ['secret' => 's3cret'];
+        $this->assertSame('{"secret":"s3cret"}', $user->getRawValue('info'));
+    }
+
+    public function testEncryptedJsonKeysBadShapeThrowsWhenFieldIsNotEncoded()
+    {
+        // Neither a JSON field nor a key of the map, so 'notes' is not an encoded column at all
+        $actions = [
+            'set'         => fn($user) => $user->notes = '{"secret":"s3cret"}',
+            'array set'   => fn($user) => $user['notes'] = '{"secret":"s3cret"}',
+            'get'         => fn($user) => $user->notes,
+            'set columns' => fn($user) => $user->setColumns(['notes' => '{"secret":"s3cret"}']),
+            'fill'        => fn($user) => $user->fill(['notes' => '{"secret":"s3cret"}']),
+        ];
+
+        foreach ($actions as $name => $action) {
+            $user = new UsersEncodedJsonKeys();
+            (new \ReflectionProperty($user, 'encryptedJsonKeys'))->setValue($user, ['notes']);
+
+            $message = null;
+            try {
+                $action($user);
+            } catch (\Pop\Db\Record\Exception $e) {
+                $message = $e->getMessage();
+            }
+            $this->assertSame(
+                'Error: The encrypted JSON keys must be an array of JSON fields and a list of the keys inside each.',
+                $message, $name
+            );
+        }
+    }
+
+    public function testSaveWithColumnsEncodesThem()
+    {
+        $row = [
+            'username' => 'testuser',
+            'password' => '12test34',                       // HASH
+            'email'    => null,
+            'info'     => ['foo' => 'bar'],                 // JSON
+            'notes'    => ['birthdate' => '08/19/77'],      // PHP
+            'file'     => 'some really long binary string', // BASE 64
+            'ssn'      => '123-45-6789',                    // ENCRYPTED
+        ];
+
+        // One row, a list with one row and a list of rows
+        (new UsersEncoded())->save($row);
+        (new UsersEncoded())->save([$row]);
+        (new UsersEncoded())->save([$row, array_merge($row, ['ssn' => '987-65-4321'])]);
+
+        $this->db->query('SELECT * FROM `users_encoded` ORDER BY `id`');
+        $stored = $this->db->fetchAll();
+        $this->assertCount(4, $stored);
+        foreach ($stored as $storedRow) {
+            $this->assertTrue(password_verify('12test34', $storedRow['password']));
+            $this->assertSame('{"foo":"bar"}', $storedRow['info']);
+            $this->assertSame(serialize(['birthdate' => '08/19/77']), $storedRow['notes']);
+            $this->assertSame(base64_encode('some really long binary string'), $storedRow['file']);
+            $this->assertStringNotContainsString('-', $storedRow['ssn']);
+            $this->assertNull($storedRow['email']);
+        }
+
+        $this->assertEquals('123-45-6789', UsersEncoded::findById($stored[0]['id'])->ssn);
+        $this->assertEquals('987-65-4321', UsersEncoded::findById($stored[3]['id'])->ssn);
+
+        // Values that are already encoded are stored as they are
+        $encoded = $stored[0];
+        unset($encoded['id']);
+        (new UsersEncoded())->save($encoded);
+        $this->db->query('SELECT * FROM `users_encoded` ORDER BY `id` DESC LIMIT 1');
+        $again = $this->db->fetchAll()[0];
+        unset($again['id']);
+        $this->assertSame($encoded, $again);
+
+        $this->db->disconnect();
+    }
+
+    public function testSaveWithColumnsEncryptsJsonKeys()
+    {
+        (new UsersEncodedJsonKeys())->save(['username' => 'jk', 'info' => ['secret' => 's3cret', 'name' => 'bob']]);
+
+        $this->db->query('SELECT * FROM `users_encoded`');
+        $row = $this->db->fetchAll()[0];
+        $this->assertStringNotContainsString('s3cret', $row['info']);
+        $this->assertEquals('s3cret', UsersEncodedJsonKeys::findById($row['id'])->info['secret']);
+
+        $this->db->disconnect();
+    }
+
+    public function testSaveWithColumnsRollsBackWhenEncodingFails()
+    {
+        // UsersEncoded2 has no encryption properties, so encoding 'ssn' throws
+        UsersEncoded2::setDb($this->db);
+
+        foreach ([true, false] as $commit) {
+            $user = new UsersEncoded2();
+            $user->startTransaction();
+            $this->db->query("INSERT INTO `users_encoded` (`username`) VALUES ('pending')");
+
+            $message = null;
+            try {
+                $user->save(['ssn' => '123-45-6789'], $commit);
+            } catch (\Pop\Db\Record\Exception $e) {
+                $message = $e->getMessage();
+            }
+            $this->assertSame('Error: The encryption properties have not been set.', $message);
+
+            // As with any other failed save, it only rolls back if it would have committed
+            $this->assertSame(!$commit, $this->db->isTransaction());
+            $this->db->query('SELECT * FROM `users_encoded`');
+            $this->assertCount(($commit) ? 0 : 1, $this->db->fetchAll());
+            if (!$commit) {
+                $this->db->rollback();
+            }
+        }
+
+        $this->db->disconnect();
+    }
+
+    public function testArgonHashIsNotHashedAgain()
+    {
+        if (!in_array('argon2id', password_algos())) {
+            $this->markTestSkipped('Argon2id is not available.');
+        }
+
+        UsersEncodedArgon::setDb($this->db);
+
+        $user = new UsersEncodedArgon(['username' => 'argon', 'password' => '12test34']);
+        $user->save();
+        $hash = $user->getRawValue('password');
+        $this->assertTrue(password_verify('12test34', $hash));
+
+        // Loading the record keeps the stored hash
+        $found = UsersEncodedArgon::findById($user->id);
+        $this->assertSame($hash, $found->getRawValue('password'));
+        $this->assertTrue($found->verify('password', '12test34'));
+        $this->assertFalse($found->verify('password', 'bad'));
+
+        // So does saving it
+        $found->username = 'argon2';
+        $found->save();
+        $found->save();
+        $this->assertSame($hash, UsersEncodedArgon::findById($user->id)->getRawValue('password'));
+
+        // And passing the hash to save()
+        (new UsersEncodedArgon())->save(['username' => 'argon3', 'password' => $hash]);
+        $this->assertSame($hash, UsersEncodedArgon::findOne(['username' => 'argon3'])->getRawValue('password'));
+
+        // A different algorithm's hash is not hashed again either
+        $bcrypt = password_hash('12test34', PASSWORD_BCRYPT, ['cost' => 4]);
+        $this->assertSame($bcrypt, $found->encodeValue('password', $bcrypt));
+
+        $this->db->disconnect();
     }
 
 }

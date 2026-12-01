@@ -163,6 +163,29 @@ class TableSqliteTest extends TestCase
         $this->assertEquals(['ccc', 'bbb', 'aaa'], array_column($rows, 'username'));
     }
 
+    public function testSelectOrderedAndGroupedByFunctionWithCommas()
+    {
+        $table = new Gateway\Table('sq_users');
+        $table->insertRows([
+            ['username' => 'ccc', 'password' => 'password7', 'email' => 'ccc@test.com'],
+            ['username' => 'aaa', 'password' => 'password8', 'email' => 'aaa@test.com'],
+            ['username' => 'bbb', 'password' => 'password9', 'email' => 'bbb@test.com']
+        ]);
+
+        foreach (['COALESCE(username, email)', ['COALESCE(username, email)'], 'COALESCE(username, email) ASC, id DESC'] as $order) {
+            $rows = $table->select(null, null, null, ['order' => $order]);
+            $this->assertEquals(['aaa', 'bbb', 'ccc'], array_column($rows, 'username'));
+        }
+
+        foreach (['COALESCE(username, email) DESC', '-COALESCE(username, email)', ['COALESCE(username, email) DESC', 'id']] as $order) {
+            $rows = $table->select(null, null, null, ['order' => $order]);
+            $this->assertEquals(['ccc', 'bbb', 'aaa'], array_column($rows, 'username'));
+        }
+
+        $rows = $table->select(['username'], null, null, ['group' => 'COALESCE(username, email)', 'order' => 'username']);
+        $this->assertEquals(['aaa', 'bbb', 'ccc'], array_column($rows, 'username'));
+    }
+
     public function testSelectWithUnrecognisedOptionKeyTriggersNotice()
     {
         $table = new Gateway\Table('sq_users');
@@ -226,6 +249,59 @@ class TableSqliteTest extends TestCase
 
         $this->db->disconnect();
         unlink(__DIR__ . '/../tmp/db.sqlite');
+    }
+
+    public function testInsertRowsWithKeysInADifferentOrder()
+    {
+        $table = new Gateway\Table('sq_users');
+        $table->insertRows([
+            ['username' => 'user1', 'password' => 'pass1', 'email' => 'user1@test.com'],
+            ['email' => 'user2@test.com', 'password' => 'pass2', 'username' => 'user2'],
+            ['password' => null, 'username' => 'user3', 'email' => 'user3@test.com']
+        ]);
+
+        $rows = $table->select(['username', 'password', 'email'], null, null, ['order' => 'username']);
+        $this->assertEquals([
+            ['username' => 'user1', 'password' => 'pass1', 'email' => 'user1@test.com'],
+            ['username' => 'user2', 'password' => 'pass2', 'email' => 'user2@test.com'],
+            ['username' => 'user3', 'password' => null, 'email' => 'user3@test.com']
+        ], $rows);
+
+        $schema = $this->db->createSchema();
+        $schema->dropIfExists('sq_users');
+        $schema->execute();
+
+        $this->db->disconnect();
+    }
+
+    public function testInsertRowsWithDifferentColumnsThrows()
+    {
+        $table  = new Gateway\Table('sq_users');
+        $first  = ['username' => 'user1', 'password' => 'pass1'];
+        $others = [
+            ['username' => 'user2'],
+            ['username' => 'user2', 'password' => 'pass2', 'email' => 'user2@test.com'],
+            ['username' => 'user2', 'email' => 'user2@test.com']
+        ];
+
+        foreach ($others as $other) {
+            $message = null;
+            try {
+                $table->insertRows([$first, $other]);
+            } catch (Gateway\Exception $e) {
+                $message = $e->getMessage();
+            }
+            $this->assertSame('Error: The columns of row 2 do not match the columns of the first row.', $message);
+        }
+
+        // Nothing is inserted, not even the rows before it
+        $this->assertEquals([], $table->select());
+
+        $schema = $this->db->createSchema();
+        $schema->dropIfExists('sq_users');
+        $schema->execute();
+
+        $this->db->disconnect();
     }
 
 }

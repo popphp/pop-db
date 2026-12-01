@@ -524,7 +524,7 @@ abstract class AbstractDataModel extends AbstractModel implements DataModelInter
     {
         if (!empty($select)) {
             if (is_string($select) && str_contains($select, ',')) {
-                $select = array_map('trim', explode(',', $select));
+                $select = Parser\Keyword::splitColumns($select);
             }
             if (empty($this->origSelectColumns)) {
                 $this->origSelectColumns = $this->selectColumns;
@@ -631,7 +631,7 @@ abstract class AbstractDataModel extends AbstractModel implements DataModelInter
         if ($sort !== null) {
             if (!is_array($sort)) {
                 $sort = (str_contains($sort, ',')) ?
-                    explode(',', $sort) : [$sort];
+                    Parser\Keyword::splitColumns($sort) : [$sort];
             }
 
             foreach ($sort as $order) {

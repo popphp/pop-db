@@ -140,7 +140,7 @@ class Table extends AbstractGateway implements \Countable, \IteratorAggregate
         if (($options !== null) && isset($options['order'])) {
             if (!is_array($options['order'])) {
                 $orders = (strpos($options['order'], ',') !== false) ?
-                    explode(',', $options['order']) : [$options['order']];
+                    Parser\Keyword::splitColumns($options['order']) : [$options['order']];
             } else {
                 $orders = $options['order'];
             }
@@ -208,7 +208,10 @@ class Table extends AbstractGateway implements \Countable, \IteratorAggregate
     /**
      * Insert rows of values into the table
      *
+     * Every row must have the same columns as the first row, in any order
+     *
      * @param  array $values
+     * @throws Exception
      * @return Table
      */
     public function insertRows(array $values): Table
@@ -218,6 +221,17 @@ class Table extends AbstractGateway implements \Countable, \IteratorAggregate
         $sql          = $db->createSql();
         $placeholders = [];
         $columns      = array_keys($values[0]);
+        $rows         = [];
+
+        // Parameters can bind by position, so each row's values have to be in the order of the columns
+        foreach (array_values($values) as $i => $rowValues) {
+            if ((count($rowValues) !== count($columns)) || !empty(array_diff_key($values[0], $rowValues))) {
+                throw new Exception(
+                    'Error: The columns of row ' . ($i + 1) . ' do not match the columns of the first row.'
+                );
+            }
+            $rows[] = array_replace($values[0], $rowValues);
+        }
 
         foreach ($columns as $i => $column) {
             $placeholder = $sql->getPlaceholder();
@@ -233,7 +247,7 @@ class Table extends AbstractGateway implements \Countable, \IteratorAggregate
         $sql->insert($this->table)->values($placeholders);
         $db->prepare((string)$sql);
 
-        foreach ($values as $rowValues) {
+        foreach ($rows as $rowValues) {
             $db->bindParams($rowValues)->execute();
         }
 

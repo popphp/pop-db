@@ -888,7 +888,8 @@ class Users extends Encoded
 The above example means that any time you save to those fields, the proper encoding of the field
 data will take place and the correct encoded data will be stored in the database. Then, when you
 fetch the record and retrieve those fields, the proper decoding will take place, giving you the
-original decoded data.
+original decoded data. This includes columns passed directly to `save()`, as a single row or as a
+list of rows.
 
 #### 1-Way Hashing
 
@@ -965,9 +966,9 @@ Or, they can be autoloaded from the application's `.env` file as the following v
 
 Instead of encrypting a whole field, specific top-level keys inside a JSON-encoded field can be
 encrypted with `$encryptedJsonKeys`, a map of JSON field to the keys inside it to encrypt. The rest
-of the JSON value is stored as plain JSON. Each field listed must also be in `$jsonFields`
-(otherwise an exception is thrown), and the keys use the same encryption properties as above
-(set on the class or loaded from the `.env` file):
+of the JSON value is stored as plain JSON. Each field listed must also be in `$jsonFields`, and its
+keys must be given as a list (otherwise an exception is thrown). The keys use the same encryption
+properties as above (set on the class or loaded from the `.env` file):
 
 ```php
 use Pop\Db\Record\Encoded;
