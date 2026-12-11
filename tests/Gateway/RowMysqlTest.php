@@ -275,4 +275,75 @@ class RowMysqlTest extends TestCase
         $this->db->disconnect();
     }
 
+    /**
+     * UPDATE statements the profiler saw
+     */
+    protected function updateQueries(\Pop\Db\Adapter\Profiler\Profiler $profiler): array
+    {
+        $queries = [];
+        foreach ($profiler->getSteps() as $step) {
+            if (str_starts_with((string)$step->getQuery(), 'UPDATE')) {
+                $queries[] = (string)$step->getQuery();
+            }
+        }
+        return $queries;
+    }
+
+    public function testUpdateWithOnlyThePrimaryKeyChangedRunsNoQuery()
+    {
+        $this->db->query("INSERT INTO `users` (`username`) VALUES ('testuser1')");
+        $profiler = new \Pop\Db\Adapter\Profiler\Profiler();
+        $this->db->setProfiler($profiler);
+
+        foreach ([null, 5] as $id) {
+            $row = new Gateway\Row('users', ['id']);
+            $row->find(1);
+            $row->id = $id;
+            $this->assertSame($row, $row->update());
+        }
+        $this->assertSame([], $this->updateQueries($profiler));
+
+        // A change to another column still updates it, by the original key
+        $row = new Gateway\Row('users', ['id']);
+        $row->find(1);
+        $row->id       = null;
+        $row->username = 'testuser2';
+        $row->update();
+        $this->assertSame(['UPDATE `users` SET `username` = ? WHERE (`id` = ?)'], $this->updateQueries($profiler));
+
+        $this->db->query('SELECT * FROM `users`');
+        $rows = $this->db->fetchAll();
+        $this->assertCount(1, $rows);
+        $this->assertEquals(1, $rows[0]['id']);
+        $this->assertEquals('testuser2', $rows[0]['username']);
+
+        $schema = $this->db->createSchema();
+        $schema->dropIfExists('users');
+        $schema->execute();
+
+        $this->db->disconnect();
+    }
+
+    public function testUpdateOnATableOfOnlyPrimaryKeysRunsNoQuery()
+    {
+        $this->db->query('DROP TABLE IF EXISTS `row_links`');
+        $this->db->query('CREATE TABLE `row_links` (`a` INT, `b` INT, PRIMARY KEY (`a`, `b`))');
+        $this->db->query('INSERT INTO `row_links` VALUES (1, 2)');
+        Db::setDb($this->db, null, 'row_links');
+        $profiler = new \Pop\Db\Adapter\Profiler\Profiler();
+        $this->db->setProfiler($profiler);
+
+        $row = new Gateway\Row('row_links', ['a', 'b']);
+        $row->find([1, 2]);
+        $this->assertSame($row, $row->update());
+        $this->assertSame([], $this->updateQueries($profiler));
+
+        $this->db->query('DROP TABLE IF EXISTS `row_links`');
+        $schema = $this->db->createSchema();
+        $schema->dropIfExists('users');
+        $schema->execute();
+
+        $this->db->disconnect();
+    }
+
 }

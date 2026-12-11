@@ -338,6 +338,9 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
     /**
      * Update an existing row in the table
      *
+     * Primary keys are not updated, as the row is found by them. If there is no other column to
+     * update (only a primary key changed, or every column is a primary key), no query is run.
+     *
      * @throws Exception|\Pop\Db\Exception
      * @return Row
      */
@@ -367,6 +370,10 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
                 $params[$column] = $value;
                 $i++;
             }
+        }
+
+        if (empty($values)) {
+            return $this;
         }
 
         $sql->update($this->table)->values($values);

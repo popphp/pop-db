@@ -317,7 +317,8 @@ abstract class AbstractDataModel extends AbstractModel implements DataModelInter
         $primaryKey = $this->getPrimaryId();
 
         if (isset($record->{$primaryKey})) {
-            foreach ($recordData as $key => $value) {
+            // The primary key identifies the record being replaced, so it is not replaced itself
+            foreach (array_diff_key($recordData, array_flip($record->getPrimaryKeys())) as $key => $value) {
                 $record->{$key} = $data[$key] ?? null;
             }
             $record->save();

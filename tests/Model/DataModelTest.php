@@ -371,6 +371,23 @@ class DataModelTest extends TestCase
         Record::db()->disconnect();
     }
 
+    public function testReplaceWithUnchangedData()
+    {
+        $userModel = new User();
+        $created   = $userModel->create(['username' => 'unchanged', 'email' => 'unchanged@test.com']);
+
+        // Neither payload carries the id, and neither changes anything else
+        foreach ([['username' => 'unchanged', 'email' => 'unchanged@test.com'], ['email' => 'unchanged@test.com', 'username' => 'unchanged']] as $data) {
+            $user = $userModel->replace($created->id, $data);
+            $this->assertEquals($created->id, $user->id);
+            $this->assertEquals('unchanged', $user->username);
+            $this->assertEquals('unchanged@test.com', $user->email);
+        }
+
+        $userModel->getTableClass()::findById($created->id)->delete();
+        Record::db()->disconnect();
+    }
+
     public function testRemove()
     {
         $userModel = new User();
