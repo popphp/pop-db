@@ -376,4 +376,32 @@ abstract class EagerRelationshipTestCase extends TestCase
         $this->assertEquals('Org A', $orgs[0]->notes[0]->org->name);
     }
 
+    public function testLoadedRelationshipRecordsSaveNothingWhenUnchanged()
+    {
+        $profiler = new \Pop\Db\Adapter\Profiler\Profiler();
+        $this->db->setProfiler($profiler);
+
+        $users = ErUser::with(['info', 'posts', 'role'])->getAll(['order' => 'id ASC']);
+        $posts = ErPost::with('user')->getAll(['order' => 'id ASC']);
+        $lazy  = ErUser::findById($users[0]->id);
+
+        $records = [
+            'HasOne'         => $users[0]->info,
+            'HasMany'        => $users[0]->posts[0],
+            'HasOneOf'       => $users[0]->role,
+            'BelongsTo'      => $posts[0]->user,
+            'lazy HasMany'   => $lazy->posts()[0],
+        ];
+        foreach ($records as $how => $record) {
+            $this->assertFalse($record->isDirty(), $how);
+            $record->save();
+        }
+
+        $updates = array_filter(
+            array_map(fn($step) => (string)$step->getQuery(), $profiler->getSteps()),
+            fn($query) => str_starts_with($query, 'UPDATE')
+        );
+        $this->assertSame([], array_values($updates));
+    }
+
 }

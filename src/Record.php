@@ -625,7 +625,7 @@ class Record extends Record\AbstractRecord
      */
     public function getById(mixed $id, ?array $options = null, bool $toArray = false): Record|array|static
     {
-        $this->setColumns($this->getRowGateway()->find($id, [], $options));
+        $this->loadColumns($this->getRowGateway()->find($id, [], $options));
         if ($this->hasWiths()) {
             $this->getWithRelationships(false);
         }
@@ -668,7 +668,7 @@ class Record extends Record\AbstractRecord
         }
 
         if (isset($rows[0])) {
-            $this->setColumns($rows[0]);
+            $this->loadColumns($rows[0]);
             if ($rows[0]->hasRelationships()) {
                 $this->relationships = $rows[0]->getRelationships();
             }

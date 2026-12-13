@@ -174,7 +174,7 @@ class BelongsTo extends AbstractRelationship
 
         foreach ($rows as $row) {
             $record = new $table();
-            $record->setColumns($row);
+            $record->loadColumns($row);
             $key = is_array($parentKey) ?
                 self::buildCompositeKey(array_map(fn($col) => $row[$col], $parentKey)) : $row[$parentKey];
             $results[$key] = $record;

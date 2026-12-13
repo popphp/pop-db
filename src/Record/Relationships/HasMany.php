@@ -284,7 +284,7 @@ class HasMany extends AbstractRelationship
                     $results[$key] = new Record\Collection();
                 }
                 $record = new $table();
-                $record->setColumns($row);
+                $record->loadColumns($row);
                 $results[$key]->push($record);
                 $leafRecords[] = $record;
             } else {

@@ -176,7 +176,7 @@ class HasOneOf extends AbstractRelationship
 
         foreach ($rows as $row) {
             $record = new $table();
-            $record->setColumns($row);
+            $record->loadColumns($row);
             $resultKey = is_array($keys) ?
                 self::buildCompositeKey(array_map(fn($col) => $row[$col], $keys)) : $row[$keys];
             $results[$resultKey] = $record;

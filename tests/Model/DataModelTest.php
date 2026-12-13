@@ -388,6 +388,35 @@ class DataModelTest extends TestCase
         Record::db()->disconnect();
     }
 
+    public function testReplaceWithIdenticalDataRunsNoUpdate()
+    {
+        $userModel = new User();
+        $created   = $userModel->create(['username' => 'identical', 'email' => 'identical@test.com']);
+
+        $profiler = new \Pop\Db\Adapter\Profiler\Profiler();
+        Record::db()->setProfiler($profiler);
+
+        // The id given as a string, as from a request
+        $user = $userModel->replace((string)$created->id, ['username' => 'identical', 'email' => 'identical@test.com']);
+        $this->assertFalse($user->isDirty());
+
+        $user = $userModel->update($created->id, ['email' => 'identical@test.com']);
+        $this->assertFalse($user->isDirty());
+
+        foreach ($profiler->getSteps() as $step) {
+            $this->assertStringStartsNotWith('UPDATE', (string)$step->getQuery());
+        }
+
+        // A real change is written, and shows as the change
+        $user = $userModel->update($created->id, ['email' => 'changed@test.com']);
+        $this->assertTrue($user->isDirty());
+        $this->assertEquals(['old' => ['email' => 'identical@test.com'], 'new' => ['email' => 'changed@test.com']], $user->getDirty());
+
+        Record::db()->clearProfiler();
+        $userModel->getTableClass()::findById($created->id)->delete();
+        Record::db()->disconnect();
+    }
+
     public function testRemove()
     {
         $userModel = new User();

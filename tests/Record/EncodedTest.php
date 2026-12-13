@@ -554,4 +554,34 @@ class EncodedTest extends TestCase
         $this->db->disconnect();
     }
 
+    public function testLoadedEncodedRecordSavesNothingWhenUnchanged()
+    {
+        $user = new UsersEncoded([
+            'username' => 'clean',
+            'password' => '12test34',
+            'info'     => ['foo' => 'bar'],
+            'notes'    => ['birthdate' => '08/19/77'],
+            'file'     => 'some really long binary string',
+            'ssn'      => '123-45-6789',
+        ]);
+        $user->save();
+
+        $profiler = new \Pop\Db\Adapter\Profiler\Profiler();
+        $this->db->setProfiler($profiler);
+
+        $found = UsersEncoded::findById($user->id);
+        $this->assertFalse($found->isDirty());
+        $found->save();
+
+        // Setting a decoded value back is not a change either
+        $found->info = $found->info;
+        $this->assertFalse($found->isDirty());
+        $found->save();
+
+        foreach ($profiler->getSteps() as $step) {
+            $this->assertStringStartsNotWith('UPDATE', (string)$step->getQuery());
+        }
+        $this->db->disconnect();
+    }
+
 }

@@ -93,7 +93,8 @@ class RowMysqlTest extends TestCase
         $this->assertTrue($row->isDirty());
         $this->assertTrue(is_array($row->getDirty()));
         $dirty = $row->getDirty();
-        $this->assertEquals('testuser1', $dirty['old']['username']);
+        // The original value is the one before the first change (none here)
+        $this->assertNull($dirty['old']['username']);
         $this->assertEquals('testuser2', $dirty['new']['username']);
         $this->db->disconnect();
     }

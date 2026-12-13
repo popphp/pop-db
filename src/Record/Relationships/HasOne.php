@@ -210,7 +210,7 @@ class HasOne extends AbstractRelationship
 
         foreach ($rows as $row) {
             $record = new $table();
-            $record->setColumns($row);
+            $record->loadColumns($row);
             $key = is_array($this->foreignKey) ?
                 self::buildCompositeKey(array_map(fn($col) => $row[$col], $this->foreignKey)) :
                 $row[$this->foreignKey];

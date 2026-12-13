@@ -58,6 +58,20 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
     ];
 
     /**
+     * Whether the columns match the database row (loaded, inserted or updated), so the dirty
+     * columns are exactly what has changed. Otherwise (columns set wholesale), what has changed is
+     * not known and an update writes every column
+     * @var bool
+     */
+    protected bool $tracked = false;
+
+    /**
+     * Whether the dirty columns are what the last insert or update wrote, kept until the next change
+     * @var bool
+     */
+    protected bool $written = false;
+
+    /**
      * Constructor
      *
      * Instantiate the row gateway object.
@@ -141,6 +155,7 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
     public function setColumns(array $columns = []): Row
     {
         $this->columns = $columns;
+        $this->tracked = false;
         if (count($this->primaryValues) == 0) {
             foreach ($this->primaryKeys as $primaryKey) {
                 if (isset($this->columns[$primaryKey])) {
@@ -185,13 +200,67 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
     /**
      * Reset dirty columns
      *
+     * What has changed is then not known, so the next update writes every column
+     *
      * @return Row
      */
     public function resetDirty(): Row
     {
         $this->dirty['old'] = [];
         $this->dirty['new'] = [];
+        $this->tracked      = false;
+        $this->written      = false;
         return $this;
+    }
+
+    /**
+     * Mark the columns as matching the database row, e.g. once they have been loaded from it
+     *
+     * Any unsaved changes are cleared, but what the last insert or update wrote is kept until the next change
+     *
+     * @return Row
+     */
+    public function markLoaded(): Row
+    {
+        if (!$this->written) {
+            $this->dirty['old'] = [];
+            $this->dirty['new'] = [];
+        }
+        $this->tracked = true;
+        return $this;
+    }
+
+    /**
+     * Mark the dirty columns as what was just written
+     *
+     * @return void
+     */
+    protected function markWritten(): void
+    {
+        $this->tracked = true;
+        $this->written = true;
+    }
+
+    /**
+     * Determine if a value is the same as another, e.g. 5 and '5', or true and 1 (but not null and '')
+     *
+     * @param  mixed $value
+     * @param  mixed $compare
+     * @return bool
+     */
+    protected static function isSameValue(mixed $value, mixed $compare): bool
+    {
+        if ($value === $compare) {
+            return true;
+        }
+        if (($value === null) || ($compare === null) || !is_scalar($value) || !is_scalar($compare)) {
+            return false;
+        }
+
+        $value   = is_bool($value) ? (int)$value : $value;
+        $compare = is_bool($compare) ? (int)$compare : $compare;
+
+        return ((string)$value === (string)$compare);
     }
 
     /**
@@ -279,6 +348,7 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
 
         if (($row !== false) && is_array($row)) {
             $this->columns = $row;
+            $this->markLoaded();
         }
 
         return $this->columns;
@@ -331,6 +401,7 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
 
         $this->dirty['old'] = [];
         $this->dirty['new'] = $this->columns;
+        $this->markWritten();
 
         return $this;
     }
@@ -338,8 +409,9 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
     /**
      * Update an existing row in the table
      *
-     * Primary keys are not updated, as the row is found by them. If there is no other column to
-     * update (only a primary key changed, or every column is a primary key), no query is run.
+     * Primary keys are not updated, as the row is found by them. If the columns match the database
+     * row, only the columns changed since it was loaded or last written are updated; otherwise every
+     * column is. If there is nothing to update, no query is run and the row is no longer dirty.
      *
      * @throws Exception|\Pop\Db\Exception
      * @return Row
@@ -351,14 +423,20 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
         $values = [];
         $params = [];
 
-        $oldKeys     = array_keys($this->dirty['old']);
-        $newKeys     = array_keys($this->dirty['new']);
-        $columnNames = ($oldKeys == $newKeys) ? $newKeys : [];
+        if ($this->tracked) {
+            // Nothing has changed since the last write, or these columns have
+            $columnNames = ($this->written) ? [] : array_keys($this->dirty['new']);
+            $writeAll    = false;
+        } else {
+            $oldKeys     = array_keys($this->dirty['old']);
+            $newKeys     = array_keys($this->dirty['new']);
+            $columnNames = ($oldKeys == $newKeys) ? $newKeys : [];
+            $writeAll    = empty($columnNames);
+        }
 
         $i = 1;
         foreach ($this->columns as $column => $value) {
-            if (!in_array($column, $this->primaryKeys) &&
-                (empty($columnNames) || in_array($column, $columnNames))) {
+            if (!in_array($column, $this->primaryKeys) && ($writeAll || in_array($column, $columnNames))) {
                 $placeholder = $sql->getPlaceholder();
 
                 if ($placeholder == ':') {
@@ -373,6 +451,9 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
         }
 
         if (empty($values)) {
+            $this->dirty['old'] = [];
+            $this->dirty['new'] = [];
+            $this->written      = false;
             return $this;
         }
 
@@ -416,11 +497,11 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
             $i++;
         }
 
-        $db->prepare((string)$sql);
-        if (!empty($params)) {
-            $db->bindParams($params);
-        }
-        $db->execute();
+        $db->prepare((string)$sql)
+           ->bindParams($params)
+           ->execute();
+
+        $this->markWritten();
 
         return $this;
     }
@@ -469,6 +550,8 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
 
         $this->dirty['old'] = $this->columns;
         $this->dirty['new'] = [];
+        $this->tracked      = false;
+        $this->written      = true;
 
         $this->columns       = [];
         $this->primaryValues = [];
@@ -515,16 +598,37 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
      */
     public function __set(string $name, mixed $value): void
     {
-        if (!isset($this->dirty['old'][$name])) {
-            if (array_key_exists($name, $this->columns) && ($value !== $this->columns[$name])) {
-                $this->dirty['old'][$name] = $this->columns[$name];
-                $this->dirty['new'][$name] = $value;
-            } else if (!isset($this->columns[$name]) && isset($value)) {
-                $this->dirty['old'][$name] = null;
-                $this->dirty['new'][$name] = $value;
-            }
-        }
+        $this->trackChange($name, $value);
         $this->columns[$name] = $value;
+    }
+
+    /**
+     * Track a change to a column against its value when loaded or last written
+     *
+     * A change after a write starts a new list of dirty columns. Setting a column back to its
+     * original value means it is no longer dirty.
+     *
+     * @param  string $name
+     * @param  mixed  $value
+     * @return void
+     */
+    protected function trackChange(string $name, mixed $value): void
+    {
+        if ($this->written) {
+            $this->dirty['old'] = [];
+            $this->dirty['new'] = [];
+            $this->written      = false;
+        }
+
+        $original = (array_key_exists($name, $this->dirty['old'])) ?
+            $this->dirty['old'][$name] : ($this->columns[$name] ?? null);
+
+        if (self::isSameValue($value, $original)) {
+            unset($this->dirty['old'][$name], $this->dirty['new'][$name]);
+        } else {
+            $this->dirty['old'][$name] = $original;
+            $this->dirty['new'][$name] = $value;
+        }
     }
 
     /**
@@ -558,10 +662,7 @@ class Row extends AbstractGateway implements \ArrayAccess, \Countable, \Iterator
     public function __unset(string $name): void
     {
         if (isset($this->columns[$name])) {
-            if (!isset($this->dirty['old'][$name])) {
-                $this->dirty['old'][$name] = $this->columns[$name];
-                $this->dirty['new'][$name] = null;
-            }
+            $this->trackChange($name, null);
             unset($this->columns[$name]);
         }
     }

@@ -644,10 +644,9 @@ $user->fill($request->all()); // filtered through $fillable/$guarded
 $user->save();                // updates the existing row
 ```
 
-Note that `fill()` *replaces* the record's current column set with the filtered input rather than
-merging into it. On a fetched record that is harmless for the update itself - the primary key value
-is retained separately, only the filled columns end up in the `UPDATE`, and `save()` re-fetches the
-full row afterwards. To create a *new* record from untrusted input, pass the array to the constructor
+On a record that already has columns, such as a fetched one, `fill()` sets each filtered column
+like a property: the record keeps its other columns, the filled columns show in `getDirty()`, and
+only the ones that changed end up in the `UPDATE`. To create a *new* record from untrusted input, pass the array to the constructor
 (shown above) rather than calling `fill()` on an empty instance - a record built with the no-argument
 constructor is not flagged as new, so `save()` would attempt an update instead of an insert.
 
@@ -856,6 +855,32 @@ Array
 ```
 
 This is useful for application components that track and log changes to data in the database.
+
+A record loaded from the database counts as unchanged, and the dirty columns are what has changed
+since it was loaded. Saving it writes only those columns, and saving it with nothing changed runs
+no query. Setting a column back to its original value means it is no longer dirty, and a value is
+compared by its text, so `5` matches `'5'` and `true` matches `1` (but `null` does not match `''`).
+
+After a save, the dirty columns are what the save wrote (every column, for an insert), so they can
+still be read to log the change. The next change starts a new list. If a save wrote nothing, the
+record is no longer dirty:
+
+```php
+$user = Users::findById(1);
+$user->email = 'newemail@test.com';
+$user->save();          // UPDATE ... SET email
+$user->getDirty();      // the email change
+
+$user->save();          // nothing changed: no query
+$user->isDirty();       // false
+```
+
+A record whose columns are set wholesale with `setColumns()`, rather than loaded, has no record of
+what changed, so saving it writes every column. So does saving after `resetDirty()`.
+
+Some values always count as changed when set again, even to the same input: in an `Encoded` record,
+a hashed field gets a new hash and an encrypted field new ciphertext. A JSON column that the database
+reformats (such as a MySQL `JSON` column) may also differ from the JSON a record writes back.
 
 [Top](#pop-db)
 

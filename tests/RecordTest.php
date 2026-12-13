@@ -439,6 +439,47 @@ class RecordTest extends TestCase
         $this->db->disconnect();
     }
 
+    public function testFillOnFetchedRecordKeepsItsOtherColumns()
+    {
+        $user = new Users([
+            'username' => 'testuser21',
+            'password' => 'password21',
+            'email'    => 'testuser21@test.com',
+            'logins'   => 5
+        ]);
+        $user->save();
+
+        $found = \Pop\Db\Test\TestAsset\GuardedUsers::findById($user->id);
+        $found->fill(['email' => 'updated21@test.com', 'logins' => 999]);
+
+        // Before saving, the record still has its other columns, and the fill shows as a change
+        $this->assertEquals($user->id, $found->id);
+        $this->assertEquals('testuser21', $found->username);
+        $this->assertEquals('password21', $found->password);
+        $this->assertEquals('updated21@test.com', $found->email);
+        $this->assertEquals(5, $found->logins);
+        $this->assertEquals(
+            ['old' => ['email' => 'testuser21@test.com'], 'new' => ['email' => 'updated21@test.com']],
+            $found->getDirty()
+        );
+
+        // Only the filled column is written
+        $profiler = new \Pop\Db\Adapter\Profiler\Profiler();
+        $this->db->setProfiler($profiler);
+        $found->save();
+        $updates = array_values(array_filter(
+            array_map(fn($step) => (string)$step->getQuery(), $profiler->getSteps()),
+            fn($query) => str_starts_with($query, 'UPDATE')
+        ));
+        $this->assertEquals(['UPDATE `users` SET `email` = ? WHERE (`id` = ?)'], $updates);
+
+        $reloaded = Users::findById($user->id);
+        $this->assertEquals('testuser21', $reloaded->username);
+        $this->assertEquals('updated21@test.com', $reloaded->email);
+        $this->assertEquals(5, $reloaded->logins);
+        $this->db->disconnect();
+    }
+
     public function testHooksFireInOrderOnInsert()
     {
         \Pop\Db\Test\TestAsset\HookedUsers::setDb($this->db);
@@ -2082,6 +2123,174 @@ class RecordTest extends TestCase
         $schema->dropIfExists('users');
         $schema->execute();
 
+        $this->db->disconnect();
+    }
+
+    /**
+     * Start recording queries, and return a function that gives the UPDATE statements run since
+     */
+    protected function recordUpdates(): \Closure
+    {
+        $profiler = new \Pop\Db\Adapter\Profiler\Profiler();
+        $this->db->setProfiler($profiler);
+
+        return fn() => array_values(array_filter(
+            array_map(fn($step) => (string)$step->getQuery(), $profiler->getSteps()),
+            fn($query) => str_starts_with($query, 'UPDATE')
+        ));
+    }
+
+    protected function createDirtyUser(string $username): Users
+    {
+        $user = new Users([
+            'username' => $username,
+            'password' => 'password',
+            'email'    => $username . '@test.com',
+            'logins'   => 5
+        ]);
+        $user->save();
+        return $user;
+    }
+
+    public function testSaveWithNothingChangedRunsNoUpdate()
+    {
+        $id      = $this->createDirtyUser('dirty1')->id;
+        $updates = $this->recordUpdates();
+
+        $loaded = [
+            'findById'   => Users::findById($id),
+            'findOne'    => Users::findOne(['id' => $id]),
+            'findBy'     => Users::findBy(['id' => $id])[0],
+            'findAll'    => Users::findAll()[0],
+        ];
+        foreach ($loaded as $how => $user) {
+            $this->assertFalse($user->isDirty(), $how);
+            $user->save();
+            $this->assertFalse($user->isDirty(), $how);
+        }
+        $this->assertSame([], $updates());
+        $this->db->disconnect();
+    }
+
+    public function testChangeAfterInsertWritesOnlyThatColumn()
+    {
+        $user = new Users(['username' => 'dirty2', 'password' => 'password', 'email' => 'dirty2@test.com', 'logins' => 1]);
+        $user->save();
+
+        // As today, an insert reports every column it wrote
+        $this->assertTrue($user->isDirty());
+        $this->assertSame([], $user->getDirty()['old']);
+        $this->assertEquals('dirty2', $user->getDirty()['new']['username']);
+
+        $updates      = $this->recordUpdates();
+        $user->logins = 2;
+        $this->assertSame(['old' => ['logins' => 1], 'new' => ['logins' => 2]], $user->getDirty());
+        $user->save();
+
+        $this->assertSame(['UPDATE `users` SET `logins` = ? WHERE (`id` = ?)'], $updates());
+        $this->assertEquals(2, Users::findById($user->id)->logins);
+        $this->db->disconnect();
+    }
+
+    public function testDirtyIsWhatTheLastSaveWrote()
+    {
+        $user    = Users::findById($this->createDirtyUser('dirty3')->id);
+        $updates = $this->recordUpdates();
+
+        $user->email = 'changed3@test.com';
+        $user->save();
+
+        // Still readable after the save (as audits read it)
+        $this->assertTrue($user->isDirty());
+        $this->assertSame(['old' => ['email' => 'dirty3@test.com'], 'new' => ['email' => 'changed3@test.com']], $user->getDirty());
+
+        // The next change starts a new list, and only it is written
+        $user->username = 'changed3';
+        $this->assertSame(['old' => ['username' => 'dirty3'], 'new' => ['username' => 'changed3']], $user->getDirty());
+        $user->save();
+        $this->assertSame(['old' => ['username' => 'dirty3'], 'new' => ['username' => 'changed3']], $user->getDirty());
+
+        // Saving again with nothing changed writes nothing and clears it
+        $user->save();
+        $this->assertFalse($user->isDirty());
+        $this->assertSame(['old' => [], 'new' => []], $user->getDirty());
+
+        $this->assertSame([
+            'UPDATE `users` SET `email` = ? WHERE (`id` = ?)',
+            'UPDATE `users` SET `username` = ? WHERE (`id` = ?)'
+        ], $updates());
+        $this->db->disconnect();
+    }
+
+    public function testSetBackToTheLoadedValueIsNotAChange()
+    {
+        $user    = Users::findById($this->createDirtyUser('dirty4')->id);
+        $updates = $this->recordUpdates();
+
+        $user->username = 'other';
+        $user->username = 'another';
+        $this->assertSame(['old' => ['username' => 'dirty4'], 'new' => ['username' => 'another']], $user->getDirty());
+
+        $user->username = 'dirty4';
+        $this->assertFalse($user->isDirty());
+        $user->save();
+
+        $this->assertSame([], $updates());
+        $this->db->disconnect();
+    }
+
+    public function testSameValueOfAnotherTypeIsNotAChange()
+    {
+        $user = Users::findById($this->createDirtyUser('dirty5')->id);
+        $user->logins = (string)$user->logins;
+        $user->logins = (int)$user->logins;
+        $this->assertFalse($user->isDirty());
+
+        // true/false match 1/0
+        $user->logins = 1;
+        $user->save();
+        $user->logins = true;
+        $user->logins = '1';
+        $this->assertFalse($user->isDirty());
+        $user->logins = 0;
+        $user->save();
+        $user->logins = false;
+        $this->assertFalse($user->isDirty());
+
+        // null and '' are different
+        $user->email = null;
+        $user->save();
+        $user->email = '';
+        $this->assertTrue($user->isDirty());
+        $user->save();
+        $this->assertSame('', Users::findById($user->id)->email);
+        $this->db->disconnect();
+    }
+
+    public function testResetDirtyMeansTheNextSaveWritesEveryColumn()
+    {
+        $user = Users::findById($this->createDirtyUser('dirty6')->id);
+        $user->logins = 6;
+        $user->resetDirty();
+        $this->assertFalse($user->isDirty());
+
+        $updates = $this->recordUpdates();
+        $user->save();
+        $this->assertSame(['UPDATE `users` SET `username` = ?, `password` = ?, `email` = ?, `logins` = ? WHERE (`id` = ?)'], $updates());
+        $this->assertEquals(6, Users::findById($user->id)->logins);
+        $this->db->disconnect();
+    }
+
+    public function testSetColumnsThenSaveWritesEveryColumn()
+    {
+        $id   = $this->createDirtyUser('dirty7')->id;
+        $user = new Users();
+        $user->setColumns(['id' => $id, 'username' => 'dirty7', 'password' => 'password', 'email' => 'set7@test.com', 'logins' => 5]);
+
+        $updates = $this->recordUpdates();
+        $user->save();
+        $this->assertSame(['UPDATE `users` SET `username` = ?, `password` = ?, `email` = ?, `logins` = ? WHERE (`id` = ?)'], $updates());
+        $this->assertEquals('set7@test.com', Users::findById($id)->email);
         $this->db->disconnect();
     }
 

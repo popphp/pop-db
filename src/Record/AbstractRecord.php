@@ -419,6 +419,26 @@ abstract class AbstractRecord implements \ArrayAccess, \Countable, \IteratorAggr
     }
 
     /**
+     * Set all the table column values at once from a row loaded from the database
+     *
+     * Unlike setColumns(), the record then counts as unchanged, so saving it with nothing changed
+     * runs no query, and only the columns changed afterward are written
+     *
+     * @param  mixed  $columns
+     * @throws Exception
+     * @return AbstractRecord
+     */
+    public function loadColumns(mixed $columns = null): AbstractRecord
+    {
+        if ($columns !== null) {
+            $this->setColumns($columns);
+            $this->rowGateway->markLoaded();
+        }
+
+        return $this;
+    }
+
+    /**
      * Normalize a columns argument (array, ArrayObject, AbstractRecord, or any ArrayAccess
      * with a toArray() method) into a plain array
      *
@@ -459,6 +479,9 @@ abstract class AbstractRecord implements \ArrayAccess, \Countable, \IteratorAggr
     /**
      * Mass-assign columns, filtered through $fillable/$guarded via isFillable()
      *
+     * On a record that already has columns (e.g. a fetched one), each column is set like a property,
+     * so the record keeps its other columns and the filled ones show as changes
+     *
      * @param  mixed $columns
      * @throws Exception
      * @return AbstractRecord
@@ -471,7 +494,13 @@ abstract class AbstractRecord implements \ArrayAccess, \Countable, \IteratorAggr
                 fn($value, $key) => $this->isFillable((string)$key),
                 ARRAY_FILTER_USE_BOTH
             );
-            $this->setColumns($filtered);
+            if (count($this->rowGateway) > 0) {
+                foreach ($filtered as $key => $value) {
+                    $this->__set((string)$key, $value);
+                }
+            } else {
+                $this->setColumns($filtered);
+            }
         }
 
         return $this;
@@ -528,7 +557,7 @@ abstract class AbstractRecord implements \ArrayAccess, \Countable, \IteratorAggr
             return (is_array($toArray)) ? (new Collection($row))->toArray($toArray): $row;
         } else {
             $record = new static();
-            $record->setColumns($row);
+            $record->loadColumns($row);
             return $record;
         }
     }
